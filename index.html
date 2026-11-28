@@ -97,8 +97,12 @@
   .chip.INTRUSION{background:#4a1519;color:var(--bad)}
   .chip.AISLADA{background:#1b2d44;color:var(--acc)}
   .zona.INTRUSION{border-color:var(--bad);box-shadow:0 0 0 2px var(--bad);background:#3a1416}
-  .zona.INTRUSION .chip{font-size:16px;padding:6px 16px}
-  .zona button{margin-top:auto}
+  .zona.INTRUSION .chip.INTRUSION{font-size:16px;padding:6px 16px}
+  .chips{display:flex;flex-wrap:wrap;gap:8px}
+  .chip.ARMADA{background:#133a24;color:var(--ok)}
+  .chip.DESARMADA{background:var(--card2);color:var(--off)}
+  .zbtns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:auto}
+  .zbtns .btn{padding:10px 6px;font-size:14px}
 
   /* ---------- Historial ---------- */
   .tabla{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
@@ -166,8 +170,8 @@
   </div>
 
   <div class="ctrl">
-    <button id="bArmar" class="btn armar" data-cmd="armar">Armar</button>
-    <button id="bDesarmar" class="btn desarmar" data-cmd="desarmar">Desarmar</button>
+    <button id="bArmar" class="btn armar" data-cmd="armar">Armar todas</button>
+    <button id="bDesarmar" class="btn desarmar" data-cmd="desarmar">Desarmar todas</button>
     <button id="bSilenciar" class="btn silenciar" data-cmd="silenciar">Silenciar sirena</button>
     <button id="bHist" class="btn sec" data-cmd="historial">Pedir historial</button>
   </div>
@@ -285,6 +289,7 @@ function conectar(user, pass) {
     }
     setPill('pillBroker', 'Servidor conectado', 'ok');
     c.subscribe([T.estado, T.zonas, T.historial]);
+    enviar('estado', true);          // en cada (re)conexión se pide el estado actual a la ESP32
   });
 
   c.on('error', err => {
@@ -385,6 +390,18 @@ document.addEventListener('click', e => {
   if (b && !b.disabled) enviar(b.dataset.cmd);
 });
 
+/* Vigilante: si no hay datos de la ESP32 o figura desconectada, el panel le pide el estado
+   cada 5 s. En cuanto la ESP32 vuelve responde y el panel se actualiza solo, sin volver a ingresar. */
+setInterval(() => {
+  if (!client || !client.connected || $('app').hidden) return;
+  if (!estado || estado.conexion !== 'ONLINE') enviar('estado', true);
+}, 5000);
+
+// Al volver a la pestaña (o desbloquear el celular) se pide el estado al instante
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && client && client.connected) enviar('estado', true);
+});
+
 /* ===================== VISTA ===================== */
 function setPill(id, texto, cls) {
   const p = $(id);
@@ -394,24 +411,37 @@ function setPill(id, texto, cls) {
 
 function espEnLinea() { return !!estado && estado.conexion === 'ONLINE'; }
 
+// Zonas armadas / aisladas según el último estado (si el firmware es anterior, se deduce del estado general)
+function zonasArmadas() {
+  if (!estado) return [];
+  if (Array.isArray(estado.armadas)) return estado.armadas;
+  return estado.estado === 'DESARMADO' ? [] : [1, 2, 3, 4];
+}
+function zonasAisladas() {
+  return (estado && Array.isArray(estado.aisladas)) ? estado.aisladas : [];
+}
+
 function renderEstado() {
   const online = espEnLinea();
   const st = !estado ? 'WAIT' : (online ? estado.estado : 'OFFLINE');
 
+  const arm = zonasArmadas();
+  const parcial = st === 'ARMADO' && arm.length < 4;
   $('hero').className = 'hero st-' + st;
-  $('estadoTxt').textContent = {
+  $('estadoTxt').textContent = parcial ? 'ARMADO PARCIAL' : ({
     WAIT: 'Esperando datos…',
     OFFLINE: 'SIN CONEXIÓN CON LA ESP32',
     DESARMADO: 'DESARMADO',
     ARMADO: 'ARMADO',
     ALARMA: '¡ALARMA ACTIVA!'
-  }[st] || '—';
+  }[st] || '—');
 
   let sub = '';
   if (online) {
     if (st === 'ALARMA') {
       sub = 'Sirena: ' + String(estado.sirena || '').toLowerCase() + '. ';
     }
+    if (st === 'ARMADO' || st === 'ALARMA') sub += 'Zonas armadas: ' + (arm.length ? arm.join(', ') : 'ninguna') + '. ';
     if (estado.timestamp) sub += 'Última actualización: ' + estado.timestamp;
   } else if (st === 'OFFLINE') {
     sub = 'La alarma local sigue funcionando; el panel se actualizará al recuperar la conexión.';
@@ -430,8 +460,8 @@ function renderEstado() {
   setPill('pillEsp', !estado ? 'ESP32: sin datos' : (online ? 'ESP32 en línea' : 'ESP32 desconectada'),
           !estado ? '' : (online ? 'ok' : 'bad'));
 
-  $('bArmar').disabled     = !(online && st === 'DESARMADO');
-  $('bDesarmar').disabled  = !(online && (st === 'ARMADO' || st === 'ALARMA'));
+  $('bArmar').disabled     = !(online && arm.length < 4);
+  $('bDesarmar').disabled  = !(online && arm.length > 0);
   $('bSilenciar').disabled = !(online && st === 'ALARMA' && estado.sirena === 'SONANDO');
   $('bHist').disabled      = !online;
   renderZonas();
@@ -440,17 +470,29 @@ function renderEstado() {
 function renderZonas() {
   const online = espEnLinea();
   const cont = $('zonas');
+  const arm = zonasArmadas();
+  const ais = zonasAisladas();
   let html = '';
   for (let z = 1; z <= 4; z++) {
     const s = (online && zonas && zonas['zona' + z]) ? zonas['zona' + z] : '—';
-    const aislada = s === 'AISLADA';
+    const armada = online && arm.includes(z);
+    const aislada = online && ais.includes(z);
+    const chipArm = online ? (armada ? 'ARMADA' : 'DESARMADA') : '—';
     html += `
       <div class="zona ${esc(s)}">
         <div><div class="n">Zona ${z}</div><div class="nombre">${esc(NOMBRES[z - 1])}</div></div>
-        <span class="chip ${esc(s)}">${esc(s)}</span>
-        <button class="btn sec" data-cmd="${aislada ? 'reactivar:' : 'aislar:'}${z}" ${online ? '' : 'disabled'}>
-          ${aislada ? 'Reactivar zona' : 'Aislar zona'}
-        </button>
+        <div class="chips">
+          <span class="chip ${esc(s)}">${esc(s)}</span>
+          <span class="chip ${esc(chipArm)}">${esc(chipArm)}</span>
+        </div>
+        <div class="zbtns">
+          <button class="btn ${armada ? 'desarmar' : 'armar'}" data-cmd="${armada ? 'desarmar:' : 'armar:'}${z}" ${online ? '' : 'disabled'}>
+            ${armada ? 'Desarmar' : 'Armar'}
+          </button>
+          <button class="btn sec" data-cmd="${aislada ? 'reactivar:' : 'aislar:'}${z}" ${online ? '' : 'disabled'}>
+            ${aislada ? 'Reactivar' : 'Aislar'}
+          </button>
+        </div>
       </div>`;
   }
   cont.innerHTML = html;
